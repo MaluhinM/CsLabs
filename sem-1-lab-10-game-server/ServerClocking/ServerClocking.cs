@@ -1,10 +1,9 @@
 ﻿using GameServer;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 namespace ServerClocking;
 
-class BenchmarkServer : GameServer.GameServer
+class BenchmarkServer(IEnumerable<Player>? players = null, IEnumerable<Room>? rooms = null) : GameServer.GameServer(players, rooms)
 {
     [MethodImpl(MethodImplOptions.NoInlining)]
     public Player? SearchPlayerInList(string login)
@@ -28,45 +27,38 @@ class ClockingTest
 {
     public static void Main()
     {
-        BenchmarkServer benchmarkServer = new();
+        var players = PlayerFileLoader.Load("players.csv").ToList();
+        BenchmarkServer benchmarkServer = new(players);
 
-        string[] lines = File.ReadAllLines("players.csv");
-        for (int i = 0; i < lines.Length; i++)
+        var testCases = new (string Login, string Description)[]
         {
-            string[] elements = lines[i].Split('|');
-            if (elements.Length != 4 || benchmarkServer.IsPlayerExists(elements[0]))
-                throw new InvalidDataException("Входной файл не соответствует шаблону");
-            benchmarkServer.AddPlayer(new Player(elements[0], int.Parse(elements[1]), int.Parse(elements[2]), bool.Parse(elements[3])));
-        }
-        string searchLogin = lines[0].Split('|')[0];
-        //Player? searchPlayer = serverClocking.GetPlayerByLogin(searchLogin) ?? throw new InvalidDataException();
+            (players[0].Login,                   "Начало списка"),
+            (players[players.Count / 2].Login,   "Середина списка"),
+            (players[^1].Login,                  "Конец списка"),
+            ("NonExistentUser_12345",            "Отсутствующий игрок"),
+        };
 
-        for (var i = 0; i < 1000; i++)
+        foreach (var (login, description) in testCases)
         {
-            benchmarkServer.SearchPlayerInList(searchLogin);
+            Console.WriteLine($"\n=== {description}: '{login}' ===");
+            Measure("list", () => benchmarkServer.SearchPlayerInList(login));
+            Measure("dict", () => benchmarkServer.SearchPlayerInDict(login));
         }
-        var stopwatch = Stopwatch.StartNew();
-        for (var i = 0; i < 100000; i++)
-        {
-            benchmarkServer.SearchPlayerInList(searchLogin);
-            //if (serverClocking.SearchPlayerInList(searchLogin) != searchPlayer)
-            //    throw new ArithmeticException();
-        }
-        stopwatch.Stop();
-        Console.WriteLine($"Время поиска игрока {searchLogin} в списке: {stopwatch.Elapsed.TotalMilliseconds} мс");
+    }
 
-        for (var i = 0; i < 1000; i++)
-        {
-            benchmarkServer.SearchPlayerInDict(searchLogin);
-        }
-        stopwatch = Stopwatch.StartNew();
-        for (var i = 0; i < 100000; i++)
-        {
-            benchmarkServer.SearchPlayerInDict(searchLogin);
-            //if (serverClocking.SearchPlayerInDict(searchLogin) != searchPlayer)
-            //    throw new ArithmeticException();
-        }
-        stopwatch.Stop();
-        Console.WriteLine($"Время поиска игрока {searchLogin} в словаре: {stopwatch.Elapsed.TotalMilliseconds} мс");
+    private static void Measure(string label, Action action)
+    {
+        const int WarmUpIterations = 1000;
+        const int BenchmarkIterations = 100000;
+
+        for (int i = 0; i < WarmUpIterations; i++)
+            action();
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < BenchmarkIterations; i++)
+            action();
+        sw.Stop();
+
+        Console.WriteLine($"  {label}: {sw.Elapsed.TotalMilliseconds:F3} мс");
     }
 }

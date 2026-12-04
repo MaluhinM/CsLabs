@@ -17,7 +17,7 @@ public class GameServerTests
     }
 
     [Test]
-    public void ConnectPlayer_DuplicateLogin_Throws()
+    public void AddPlayer_DuplicateLogin_Throws()
     {
         var server = new GameServer.GameServer();
         server.AddPlayer(new Player("A", 1, 100, true));

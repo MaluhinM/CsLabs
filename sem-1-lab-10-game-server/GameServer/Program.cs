@@ -1,17 +1,13 @@
 ﻿using Fastenshtein;
+using System.Collections.ObjectModel;
 
 namespace GameServer;
 
-public class Room
+public class Room(string name)
 {
-    public string Name { get; }
+    public string Name { get; } = name;
     private readonly List<Player> _players = [];
     public IReadOnlyList<Player> Players => _players;
-
-    public Room(string name)
-    {
-        Name = name;
-    }
 
     internal void AddPlayer(Player player)
     {
@@ -38,6 +34,13 @@ public class Player
 
     public Player(string login, int level, int health, bool isOnline)
     {
+        if (string.IsNullOrWhiteSpace(login))
+            throw new ArgumentException("Логин не может быть пустым", nameof(login));
+        if (level < 0)
+            throw new ArgumentOutOfRangeException(nameof(level), level, "Уровень не может быть отрицательным");
+        if (health < 0)
+            throw new ArgumentOutOfRangeException(nameof(health), health, "Здоровье не может быть отрицательным");
+
         _login = login;
         _level = level;
         _health = health;
@@ -119,40 +122,64 @@ public class Player
     }
 }
 
+public static class PlayerFileLoader
+{
+    public static IEnumerable<Player> Load(string filename)
+    {
+        string[] lines = File.ReadAllLines(filename);
+        HashSet<string> seen = [];
+        for (int i = 0; i < lines.Length; i++)
+        {
+            Player player = ParseLine(lines[i], i + 1);
+            if (!seen.Add(player.Login))
+                throw new InvalidDataException($"Строка {i + 1}: Дубликат логина '{player.Login}'");
+            yield return player;
+        }
+    }
+
+    public static Player ParseLine(string line, int lineNumber = 0)
+    {
+        string[] elements = line.Split('|');
+        if (elements.Length != 4
+            || !int.TryParse(elements[1], out int level)
+            || !int.TryParse(elements[2], out int health)
+            || !bool.TryParse(elements[3], out bool isOnline))
+        {
+            string where = lineNumber > 0 ? $"Строка {lineNumber}: " : "";
+            throw new InvalidDataException($"{where}Неверный формат");
+        }
+        return new Player(elements[0], level, health, isOnline);
+    }
+}
+
 public class GameServer
 {
     private readonly List<Player> _playersList;
     private readonly Dictionary<string, Player> _playersDict;
     private readonly List<Room> _rooms;
 
-    public IReadOnlyList<Player> PlayersList => _playersList;
-    public IReadOnlyDictionary<string, Player> PlayersDict => _playersDict;
-    public IReadOnlyList<Room> Rooms => _rooms;
+    private readonly ReadOnlyCollection<Player> _playersListView;
+    private readonly ReadOnlyDictionary<string, Player> _playersDictView;
+    private readonly ReadOnlyCollection<Room> _roomsView;
 
-    public GameServer(List<Player>? playersList = null, Dictionary<string, Player>? playersDict = null, List<Room>? rooms = null)
+    public IReadOnlyList<Player> PlayersList => _playersListView;
+    public IReadOnlyDictionary<string, Player> PlayersDict => _playersDictView;
+    public IReadOnlyList<Room> Rooms => _roomsView;
+
+    public GameServer(IEnumerable<Player>? players = null, IEnumerable<Room>? rooms = null)
     {
-        _playersList = playersList ?? [];
-        _playersDict = playersDict ?? [];
-        _rooms = rooms ?? [];
+        _playersList = players?.ToList() ?? [];
+        _playersDict = _playersList.ToDictionary(x => x.Login);
+        _rooms = rooms?.ToList() ?? [];
+
+        _playersListView = _playersList.AsReadOnly();
+        _playersDictView = _playersDict.AsReadOnly();
+        _roomsView = _rooms.AsReadOnly();
     }
 
     public static GameServer Load(string filename)
     {
-        string[] lines = File.ReadAllLines(filename);
-        List<Player> playersList = [];
-        Dictionary<string, Player> playersDict = [];
-        for (int i = 0; i < lines.Length; i++)
-        {
-            string[] elements = lines[i].Split('|');
-            if (elements.Length != 4 || playersDict.ContainsKey(elements[0]) ||
-                !int.TryParse(elements[1], out int level) || !int.TryParse(elements[2], out int health) || !bool.TryParse(elements[3], out bool isOnline))
-                throw new InvalidDataException("Входной файл не соответствует шаблону");
-            Player player = new(elements[0], level, health, isOnline);
-            playersList.Add(player);
-            playersDict[elements[0]] = player;
-        }
-
-        return new(playersList, playersDict, []);
+        return new(PlayerFileLoader.Load(filename));
     }
 
     private static string GetOnlineStatus(Player player)
@@ -256,9 +283,18 @@ public class GameServer
     public void EditPlayer(string login, int? level, int? health, bool? isOnline)
     {
         Player? player = GetPlayerByLogin(login) ?? throw new InvalidOperationException("Игрока с таким логином не существует");
-        player.SetLevel(level ?? player.Level);
-        player.SetHealth(health ?? player.Health);
-        player.SetOnlineStatus(isOnline ?? player.IsOnline);
+
+        if (level.HasValue && level.Value < 0)
+            throw new ArgumentOutOfRangeException(nameof(level), level, "Уровень не может быть отрицательным");
+        if (health.HasValue && health.Value < 0)
+            throw new ArgumentOutOfRangeException(nameof(health), health, "Здоровье не может быть отрицательным");
+
+        if (level.HasValue)
+            player.SetLevel(level.Value);
+        if (health.HasValue)
+            player.SetHealth(health.Value);
+        if (isOnline.HasValue)
+            player.SetOnlineStatus(isOnline.Value);
     }
 
     public string GetPlayerInfoString(Player player)
@@ -378,281 +414,332 @@ public class GameServer
 
 class Program
 {
+    private static GameServer _server = null!;
+
+    public static void ShowMenu()
+    {
+        Console.WriteLine("""
+
+            1  - Подключить/добавить игрока
+            2  - Отключить игрока
+            3  - Удалить игрока
+            4  - Показать всех игроков
+            5  - Найти игрока
+            6  - Изменить характеристики игрока
+            7  - Показать информацию об игроке
+            8  - Добавить игрока в комнату
+            9  - Удалить игрока из комнаты
+            10 - Создать комнату
+            11 - Удалить комнату
+            12 - Показать все комнаты
+            13 - Показать участников комнаты
+            0  - Выход
+            """);
+    }
+
+    public static void HandleConnectOrAdd()
+    {
+        string login = InputTools.GetString("Логин: ").Trim();
+        if (string.IsNullOrWhiteSpace(login))
+            return;
+
+        if (_server.IsPlayerExists(login))
+        {
+            _server.ConnectPlayer(login);
+            OutputTools.PrintSuccess($"Игрок '{login}' успешно подключён");
+            return;
+        }
+
+        int? level = InputTools.GetNumber("Уровень: ");
+        if (level is null)
+            return;
+        int? health = InputTools.GetNumber("Здоровье: ");
+        if (health is null)
+            return;
+
+        _server.AddPlayer(new Player(login, level.Value, health.Value, true));
+        OutputTools.PrintSuccess($"Игрок '{login}' успешно добавлен");
+    }
+
+    public static void HandleDisconnect()
+    {
+        string login = InputTools.GetString("Логин: ").Trim();
+        if (string.IsNullOrWhiteSpace(login))
+            return;
+
+        Player? player = _server.GetPlayerByLogin(login);
+        if (player is null)
+        {
+            string? suggestion = _server.CorrectLogin(login);
+            OutputTools.PrintError(
+                suggestion is not null
+                ? $"Игрока '{login}' не существует. Возможно, вы имели в виду '{suggestion}'. Введите точный логин."
+                : "Игрока с таким логином не существует"
+                );
+            return;
+        }
+
+        _server.DisconnectPlayer(player.Login);
+        OutputTools.PrintSuccess($"Игрок '{player.Login}' успешно отключён");
+    }
+
+    public static void HandleRemove()
+    {
+        string login = InputTools.GetString("Логин: ").Trim();
+        if (string.IsNullOrWhiteSpace(login))
+            return;
+
+        _server.RemovePlayer(login);
+        OutputTools.PrintSuccess($"Игрок '{login}' успешно удалён");
+    }
+
+    public static void HandleShowAll()
+    {
+        Console.WriteLine(_server.GetPlayersList());
+    }
+
+    public static void HandleFind()
+    {
+        string login = InputTools.GetString("Логин: ").Trim();
+        if (string.IsNullOrWhiteSpace(login))
+            return;
+
+        Player? exact = _server.GetPlayerByLogin(login);
+        if (exact is not null)
+        {
+            OutputTools.PrintSuccess($"Игрок найден: {exact.Login}");
+            return;
+        }
+
+        string? suggestion = _server.CorrectLogin(login);
+        if (suggestion is null)
+            OutputTools.PrintError("Не удалось найти игрока с таким логином");
+        else
+            OutputTools.PrintWarning($"Точного совпадения нет. Возможно, вы имели в виду: {suggestion}");
+    }
+
+    public static void HandleEdit()
+    {
+        string login = InputTools.GetString("Логин: ").Trim();
+        if (string.IsNullOrWhiteSpace(login))
+            return;
+
+        Player? exact = _server.GetPlayerByLogin(login);
+        if (exact is not null)
+        {
+            int? level = InputTools.GetNumber("Уровень (Enter - не менять): ");
+            int? health = InputTools.GetNumber("Здоровье (Enter - не менять): ");
+            string statusInput = InputTools.GetString("Статус (Enter - не менять): ");
+            bool? isOnline;
+            if (bool.TryParse(statusInput, out bool isOnlineValue))
+                isOnline = isOnlineValue;
+            else
+                isOnline = null;
+            _server.EditPlayer(login, level, health, isOnline);
+            OutputTools.PrintSuccess($"Характеристики игрока {login} успешно изменены");
+            return;
+        }
+
+        string? suggestion = _server.CorrectLogin(login);
+        if (suggestion is null)
+            OutputTools.PrintError("Не удалось найти игрока с таким логином");
+        else
+            OutputTools.PrintWarning($"Точного совпадения нет. Возможно, вы имели в виду: {suggestion}");
+    }
+
+    public static void HandleView()
+    {
+        string login = InputTools.GetString("Логин: ").Trim();
+        if (string.IsNullOrWhiteSpace(login))
+            return;
+
+        Player? player = _server.FindByLogin(login);
+        if (player is null)
+        {
+            OutputTools.PrintError("Не удалось найти игрока с таким логином");
+            return;
+        }
+
+        OutputTools.PrintSuccess($"Характеристики игрока {player.Login}:");
+        OutputTools.PrintSuccess(_server.GetPlayerInfoString(player));
+    }
+
+    public static void HandleAddToRoom()
+    {
+        string login = InputTools.GetString("Логин: ").Trim();
+        if (string.IsNullOrWhiteSpace(login))
+            return;
+
+        Player? exact = _server.GetPlayerByLogin(login);
+        if (exact is null)
+        {
+            string? suggestion = _server.CorrectLogin(login);
+            OutputTools.PrintError(suggestion is not null
+                ? $"Игрока '{login}' не существует. Возможно, вы имели в виду '{suggestion}'"
+                : "Игрока с таким логином не существует");
+            return;
+        }
+
+        string roomName = InputTools.GetString("Название комнаты для добавления: ").Trim();
+        if (string.IsNullOrWhiteSpace(roomName))
+            return;
+
+        _server.AddPlayerToRoom(login, roomName);
+        OutputTools.PrintSuccess($"Игрок {login} добавлен в комнату {roomName}");
+    }
+
+    public static void HandleRemoveFromRoom()
+    {
+        string login = InputTools.GetString("Логин: ").Trim();
+        if (string.IsNullOrWhiteSpace(login))
+            return;
+
+        Player? exact = _server.GetPlayerByLogin(login);
+        if (exact is null)
+        {
+            string? suggestion = _server.CorrectLogin(login);
+            OutputTools.PrintError(suggestion is not null
+                ? $"Игрока '{login}' не существует. Возможно, вы имели в виду '{suggestion}'"
+                : "Игрока с таким логином не существует");
+            return;
+        }
+
+        string roomName = InputTools.GetString("Название комнаты для удаления: ").Trim();
+        if (string.IsNullOrWhiteSpace(roomName))
+            return;
+
+        _server.RemovePlayerFromRoom(login, roomName);
+        OutputTools.PrintSuccess($"Игрок {login} удалён из комнаты {roomName}");
+    }
+
+    public static void HandleCreateRoom()
+    {
+        string roomName = InputTools.GetString("Название комнаты: ").Trim();
+        if (string.IsNullOrWhiteSpace(roomName))
+            return;
+
+        if (_server.CreateRoom(roomName))
+            OutputTools.PrintSuccess($"Комната {roomName} успешно создана");
+        else
+            OutputTools.PrintError("Такая комната уже существует");
+    }
+
+    public static void HandleRemoveRoom()
+    {
+        string roomName = InputTools.GetString("Название комнаты: ").Trim();
+        if (string.IsNullOrWhiteSpace(roomName))
+            return;
+
+        if (_server.RemoveRoom(roomName))
+            OutputTools.PrintSuccess($"Комната {roomName} успешно удалена");
+        else
+            OutputTools.PrintError("Такой комнаты не существует");
+    }
+
+    public static void HandleViewAllRooms()
+    {
+        if (_server.Rooms.Count == 0)
+        {
+            OutputTools.PrintError("Никакие комнаты ещё не были созданы");
+            return;
+        }
+
+        Console.WriteLine("Все существующие комнаты:");
+        for (int i = 0; i < _server.Rooms.Count; i++)
+            Console.WriteLine($"{i + 1}. {_server.Rooms[i].Name} ({_server.Rooms[i].Players.Count})");
+    }
+
+    public static void HandleViewRoom()
+    {
+        string roomName = InputTools.GetString("Название комнаты: ").Trim();
+        if (string.IsNullOrWhiteSpace(roomName))
+            return;
+        Room? room = _server.GetRoomByName(roomName);
+        if (room is null)
+        {
+            OutputTools.PrintError("Такой комнаты не существует");
+            return;
+        }
+        if (room.Players.Count == 0)
+        {
+            OutputTools.PrintError("В комнате пока нет участников");
+            return;
+        }
+
+        Console.WriteLine("Участники комнаты:");
+        for (int i = 0; i < room.Players.Count; i++)
+        {
+            Console.WriteLine($"{i + 1}. {room.Players[i].Login}");
+        }
+    }
+
     public static void Main()
     {
-        GameServer server = GameServer.Load("players.csv");
-
+        _server = GameServer.Load("players.csv");
         Console.OutputEncoding = System.Text.Encoding.UTF8;
+
         bool working = true;
         while (working)
         {
-            Console.WriteLine("""
-
-                1  - Подключить/добавить игрока
-                2  - Отключить игрока
-                3  - Удалить игрока
-                4  - Показать всех игроков
-                5  - Найти игрока
-                6  - Изменить характеристики игрока
-                7  - Показать информацию об игроке
-                8  - Добавить игрока в комнату
-                9  - Удалить игрока из комнаты
-                10 - Создать комнату
-                11 - Удалить комнату
-                12 - Показать все комнаты
-                13 - Показать участников комнаты
-                0  - Выход
-                """);
-
+            ShowMenu();
             int? option = InputTools.GetNumber("Выбор: ");
-            switch (option)
+            try
             {
-                case 1:
-                    {
-                        string login = InputTools.GetString("Логин: ");
-                        if (string.IsNullOrWhiteSpace(login))
-                            break;
-                        try
-                        {
-                            if (server.IsPlayerExists(login))
-                            {
-                                server.ConnectPlayer(login);
-                                OutputTools.PrintSuccess($"Игрок {login} успешно подключён");
-                            }
-                            else
-                            {
-                                int? level = InputTools.GetNumber("Уровень: ");
-                                if (level is null)
-                                    break;
-                                int? health = InputTools.GetNumber("Здоровье: ");
-                                if (health is null)
-                                    break;
-                                server.AddPlayer(new Player(login, level.Value, health.Value, true));
-                                OutputTools.PrintSuccess($"Игрок {login} успешно добавлен");
-                            }
-                        }
-                        catch (InvalidOperationException e)
-                        {
-                            OutputTools.PrintError(e.Message);
-                        }
+                switch (option)
+                {
+                    case 1:
+                        HandleConnectOrAdd();
                         break;
-                    }
-                case 2:
-                    {
-                        string login = InputTools.GetString("Логин: ");
-                        if (string.IsNullOrWhiteSpace(login))
-                            break;
-                        try
-                        {
-                            string? correctedLogin = server.CorrectLogin(login);
-                            if (correctedLogin is null)
-                            {
-                                OutputTools.PrintError("Не удалось найти игрока с таким логином");
-                                break;
-                            }
-                            server.DisconnectPlayer(correctedLogin);
-                            OutputTools.PrintSuccess($"Игрок {correctedLogin} успешно отключён");
-                        }
-                        catch (InvalidOperationException e)
-                        {
-                            OutputTools.PrintError(e.Message);
-                        }
+                    case 2:
+                        HandleDisconnect();
                         break;
-                    }
-                case 3:
-                    {
-                        string login = InputTools.GetString("Логин: ");
-                        if (string.IsNullOrWhiteSpace(login))
-                            break;
-                        try
-                        {
-                            server.RemovePlayer(login);
-                            OutputTools.PrintSuccess($"Игрок {login} успешно удалён");
-                        }
-                        catch (InvalidOperationException e)
-                        {
-                            OutputTools.PrintError(e.Message);
-                        }
+                    case 3:
+                        HandleRemove();
                         break;
-                    }
-                case 4:
-                    {
-                        Console.WriteLine(server.GetPlayersList());
+                    case 4:
+                        HandleShowAll();
                         break;
-                    }
-                case 5:
-                    {
-                        string login = InputTools.GetString("Логин: ");
-                        if (string.IsNullOrWhiteSpace(login))
-                            break;
-                        string? correctedLogin = server.CorrectLogin(login);
-                        if (correctedLogin is null)
-                        {
-                            OutputTools.PrintError("Не удалось найти игрока с таким логином");
-                            break;
-                        }
-                        OutputTools.PrintSuccess($"Игрок найден: {correctedLogin}");
+                    case 5:
+                        HandleFind();
                         break;
-                    }
-                case 6:
-                    {
-                        string login = InputTools.GetString("Логин: ");
-                        if (string.IsNullOrWhiteSpace(login))
-                            break;
-                        try
-                        {
-                            string? correctedLogin = server.CorrectLogin(login);
-                            if (correctedLogin is null)
-                            {
-                                OutputTools.PrintError("Не удалось найти игрока с таким логином");
-                                break;
-                            }
-                            int? level = InputTools.GetNumber("Уровень (Enter - не менять): ");
-                            int? health = InputTools.GetNumber("Здоровье (Enter - не менять): ");
-                            string statusInput = InputTools.GetString("Статус (Enter - не менять): ");
-                            bool? isOnline;
-                            if (bool.TryParse(statusInput, out bool isOnlineValue))
-                                isOnline = isOnlineValue;
-                            else
-                                isOnline = null;
-                            server.EditPlayer(correctedLogin, level, health, isOnline);
-                            OutputTools.PrintSuccess($"Характеристики игрока {correctedLogin} успешно изменены");
-                        }
-                        catch (InvalidOperationException e)
-                        {
-                            OutputTools.PrintError(e.Message);
-                        }
+                    case 6:
+                        HandleEdit();
                         break;
-                    }
-                case 7:
-                    {
-                        string login = InputTools.GetString("Логин: ");
-                        if (string.IsNullOrWhiteSpace(login))
-                            break;
-                        Player? player = server.FindByLogin(login);
-                        if (player is null)
-                        {
-                            OutputTools.PrintError("Не удалось найти игрока с таким логином");
-                            break;
-                        }
-                        OutputTools.PrintSuccess($"Характеристики игрока {player.Login}:");
-                        OutputTools.PrintSuccess(server.GetPlayerInfoString(player));
+                    case 7:
+                        HandleView();
                         break;
-                    }
-                case 8:
-                    {
-                        string login = InputTools.GetString("Логин: ");
-                        if (string.IsNullOrWhiteSpace(login))
-                            break;
-                        string roomName = InputTools.GetString("Название комнаты для добавления: ").Trim();
-                        if (string.IsNullOrWhiteSpace(roomName))
-                            break;
-                        try
-                        {
-                            server.AddPlayerToRoom(login, roomName);
-                            OutputTools.PrintSuccess($"Игрок {login} добавлен в комнату {roomName}");
-                        }
-                        catch (InvalidOperationException e)
-                        {
-                            OutputTools.PrintError(e.Message);
-                        }
+                    case 8:
+                        HandleAddToRoom();
                         break;
-                    }
-                case 9:
-                    {
-                        string login = InputTools.GetString("Логин: ");
-                        if (string.IsNullOrWhiteSpace(login))
-                            break;
-                        string roomName = InputTools.GetString("Название комнаты для удаления: ").Trim();
-                        if (string.IsNullOrWhiteSpace(roomName))
-                            break;
-                        try
-                        {
-                            server.RemovePlayerFromRoom(login, roomName);
-                            OutputTools.PrintSuccess($"Игрок {login} удалён из комнаты {roomName}");
-                        }
-                        catch (InvalidOperationException e)
-                        {
-                            OutputTools.PrintError(e.Message);
-                        }
+                    case 9:
+                        HandleRemoveFromRoom();
                         break;
-                    }
-                case 10:
-                    {
-                        string roomName = InputTools.GetString("Название комнаты: ").Trim();
-                        if (string.IsNullOrWhiteSpace(roomName))
-                            break;
-                        if (server.CreateRoom(roomName))
-                        {
-                            OutputTools.PrintSuccess($"Комната {roomName} успешно создана");
-                        }
-                        else
-                        {
-                            OutputTools.PrintError("Такая комната уже существует");
-                        }
+                    case 10:
+                        HandleCreateRoom();
                         break;
-                    }
-                case 11:
-                    {
-                        string roomName = InputTools.GetString("Название комнаты: ").Trim();
-                        if (string.IsNullOrWhiteSpace(roomName))
-                            break;
-                        if (server.RemoveRoom(roomName))
-                        {
-                            OutputTools.PrintSuccess($"Комната {roomName} успешно удалена");
-                        }
-                        else
-                        {
-                            OutputTools.PrintError("Такой комнаты не существует");
-                        }
+                    case 11:
+                        HandleRemoveRoom();
                         break;
-                    }
-                case 12:
-                    {
-                        if (server.Rooms.Count == 0)
-                        {
-                            OutputTools.PrintError("Никакие комнаты ещё не были созданы");
-                            break;
-                        }
-                        Console.WriteLine("Все существующие комнаты:");
-                        for (int i = 0; i < server.Rooms.Count; i++)
-                        {
-                            Console.WriteLine($"{i + 1}. {server.Rooms[i].Name} ({server.Rooms[i].Players.Count})");
-                        }
+                    case 12:
+                        HandleViewAllRooms();
                         break;
-                    }
-                case 13:
-                    {
-                        string roomName = InputTools.GetString("Название комнаты: ").Trim();
-                        if (string.IsNullOrWhiteSpace(roomName))
-                            break;
-                        Room? room = server.GetRoomByName(roomName);
-                        if (room is null)
-                        {
-                            OutputTools.PrintError("Такой комнаты не существует");
-                            break;
-                        }
-                        if (room.Players.Count == 0)
-                        {
-                            OutputTools.PrintError("В комнате пока нет участников");
-                            break;
-                        }
-                        Console.WriteLine("Участники комнаты:");
-                        for (int i = 0; i < room.Players.Count; i++)
-                        {
-                            Console.WriteLine($"{i + 1}. {room.Players[i].Login}");
-                        }
+                    case 13:
+                        HandleViewRoom();
                         break;
-                    }
-                case 0:
-                    Console.WriteLine("Пока!");
-                    working = false;
-                    break;
-                case null:
-                    break;
-                default:
-                    OutputTools.PrintError("Такой операции нет! Попробуйте ещё раз");
-                    break;
+                    case 0:
+                        Console.WriteLine("Пока!");
+                        working = false;
+                        break;
+                    case null:
+                        break;
+                    default:
+                        OutputTools.PrintError("Такой операции нет! Попробуйте ещё раз");
+                        break;
+                }
+            }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException)
+            {
+                OutputTools.PrintError(e.Message);
             }
         }
     }
