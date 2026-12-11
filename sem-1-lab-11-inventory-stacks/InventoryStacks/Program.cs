@@ -1,21 +1,5 @@
 ﻿namespace InventoryStacks;
 
-public class EmptyUserInput : Exception
-{
-    public EmptyUserInput() : base("Пользователь ничего не ввёл")
-    {
-    }
-
-    public EmptyUserInput(string message) : base(message)
-    {
-    }
-
-    public EmptyUserInput(string message, Exception innerException)
-        : base(message, innerException)
-    {
-    }
-}
-
 public class ItemStack
 {
     public string ItemName { get; }
@@ -27,39 +11,75 @@ public class ItemStack
         if (string.IsNullOrWhiteSpace(itemName))
             throw new ArgumentException("Название предмета не может быть пустым", nameof(itemName));
         if (count < 0)
-            throw new ArgumentOutOfRangeException(nameof(count), "Количество предметов не может быть отрицательным");
-        if (maxSize < 0)
-            throw new ArgumentOutOfRangeException(nameof(maxSize), "Максимальный размер стопки не может быть отрицательным");
+            throw new ArgumentOutOfRangeException(nameof(count), "Количество не может быть отрицательным");
+
+        if (maxSize <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maxSize), "Максимальный размер должен быть больше нуля");
 
         ItemName = itemName;
         Count = count;
         MaxSize = maxSize;
     }
 
-    public ItemStack MergeWith(ItemStack stack)
+    public static ItemStack operator +(ItemStack a, ItemStack b)
     {
-        if (ItemName != stack.ItemName)
-            throw new InvalidOperationException($"Нельзя объединить разные предметы: {ItemName} и {stack.ItemName}");
+        if (a.ItemName != b.ItemName)
+            throw new InvalidOperationException($"Нельзя объединить разные предметы: {a.ItemName} и {b.ItemName}");
+        if (a.MaxSize != b.MaxSize)
+            throw new InvalidOperationException("Нельзя объединить стопки с разным максимальным размером");
 
-        return new(ItemName, Count + stack.Count, MaxSize);
+        if (a.Count > int.MaxValue - b.Count)
+            throw new InvalidOperationException("Переполнение: суммарное количество предметов слишком велико");
+
+        return new ItemStack(a.ItemName, a.Count + b.Count, a.MaxSize);
     }
 
-    public ItemStack Subtract(ItemStack stack)
+    public static ItemStack operator -(ItemStack a, ItemStack b)
     {
-        if (ItemName != stack.ItemName)
-            throw new InvalidOperationException($"Нельзя вычесть разные предметы: {ItemName} и {stack.ItemName}");
+        if (a.ItemName != b.ItemName)
+            throw new InvalidOperationException($"Нельзя вычесть разные предметы: {a.ItemName} и {b.ItemName}");
+        if (a.Count < b.Count)
+            throw new InvalidOperationException($"Недостаточно предметов {a.ItemName} для вычитания");
 
-        int newCount = Count - stack.Count;
-        if (newCount < 0)
-            throw new InvalidOperationException($"Недостаточно предметов {ItemName}. В наличии: {Count}, нужно вычесть: {stack.Count}");
+        return new ItemStack(a.ItemName, a.Count - b.Count, a.MaxSize);
+    }
 
-        return new(ItemName, newCount, MaxSize);
+    public static bool operator ==(ItemStack? a, ItemStack? b)
+    {
+        if (ReferenceEquals(a, b))
+            return true;
+        if (a is null || b is null)
+            return false;
+        return a.ItemName == b.ItemName && a.Count == b.Count && a.MaxSize == b.MaxSize;
+    }
+
+    public static bool operator !=(ItemStack? a, ItemStack? b) => !(a == b);
+
+    public override bool Equals(object? obj) => obj is ItemStack stack && this == stack;
+    public override int GetHashCode() => HashCode.Combine(ItemName, Count, MaxSize);
+
+    public List<ItemStack> SplitWithOverflow(ItemStack other)
+    {
+        ItemStack merged = this + other;
+
+        List<ItemStack> result = [];
+        int remaining = merged.Count;
+
+        while (remaining > 0)
+        {
+            int currentSize = Math.Min(remaining, MaxSize);
+            result.Add(new ItemStack(ItemName, currentSize, MaxSize));
+            remaining -= currentSize;
+        }
+        return result;
     }
 
     public List<ItemStack> Split(int parts)
     {
-        if (parts <= 0)
-            throw new ArgumentException("Количество частей должно быть положительным.", nameof(parts));
+        if (parts < 2)
+            throw new ArgumentException("Количество частей должно быть не менее двух", nameof(parts));
+        if (parts > Count)
+            throw new ArgumentException("Нельзя разделить стопку на части, которых больше, чем предметов", nameof(parts));
 
         List<ItemStack> result = [];
         int baseSize = Count / parts;
@@ -68,44 +88,12 @@ public class ItemStack
         for (int i = 0; i < parts; i++)
         {
             int currentSize = baseSize + (i == 0 ? remainder : 0);
-            if (currentSize > 0)
-                result.Add(new ItemStack(ItemName, currentSize, MaxSize));
-        }
-
-        return result;
-    }
-
-    public bool IsEqual(ItemStack? stack)
-    {
-        if (stack is null)
-            return false;
-        return ItemName == stack.ItemName && Count == stack.Count && MaxSize == stack.MaxSize;
-    }
-
-    public bool IsNotEqual(ItemStack? stack)
-    {
-        return !IsEqual(stack);
-    }
-
-    public override string ToString() => $"{ItemName} x{Count}";
-
-    public List<ItemStack> SplitWithOverflow(ItemStack stack)
-    {
-        if (ItemName != stack.ItemName)
-            throw new InvalidOperationException("Нельзя объединить разные предметы.");
-
-        int totalCount = Count + stack.Count;
-        List<ItemStack> result = [];
-
-        while (totalCount > 0)
-        {
-            int currentSize = Math.Min(totalCount, MaxSize);
             result.Add(new ItemStack(ItemName, currentSize, MaxSize));
-            totalCount -= currentSize;
         }
-
         return result;
     }
+
+    public override string ToString() => $"{ItemName} x{Count} [макс: {MaxSize}]";
 }
 
 class Program
@@ -123,7 +111,7 @@ class Program
                 1 - Создать стопку
                 2 - Объединить стопки
                 3 - Вычесть стопку
-                4 - Разбить стопку на части
+                4 - Разделить стопку на части
                 5 - Сравнить стопки
                 6 - Показать все стопки
                 0 - Выход
@@ -138,104 +126,159 @@ class Program
                 switch (choice)
                 {
                     case 1:
-                        {
-                            string name = InputTools.GetString("Название предмета: ").Trim();
-                            int count = InputTools.GetNumber("Количество: ") ?? 0;
-                            int maxSize = InputTools.GetNumber("Максимальный размер стопки: ") ?? 999;
-                            stacks.Add(new ItemStack(name, count, maxSize));
-                            break;
-                        }
-
+                        HandleCreate(stacks);
+                        break;
                     case 2:
-                        {
-                            ItemStack a = SelectStack(stacks);
-                            ItemStack b = SelectStack(stacks);
-                            var overflowResult = a.SplitWithOverflow(b);
-
-                            stacks.Remove(a);
-                            stacks.Remove(b);
-                            Console.WriteLine($"Получилось {overflowResult.Count} стопок:");
-                            foreach (var s in overflowResult)
-                            {
-                                stacks.Add(s);
-                                Console.WriteLine(s);
-                            }
-                            break;
-                        }
-
+                        HandleMerge(stacks);
+                        break;
                     case 3:
-                        {
-                            ItemStack a = SelectStack(stacks);
-                            ItemStack b = SelectStack(stacks);
-                            ItemStack diff = a.Subtract(b);
-
-                            stacks.Remove(a);
-                            stacks.Remove(b);
-                            stacks.Add(diff);
-                            Console.WriteLine($"Результат: {diff}");
-                            break;
-                        }
-
+                        HandleSubtract(stacks);
+                        break;
                     case 4:
-                        {
-                            ItemStack stack = SelectStack(stacks);
-                            int? parts = InputTools.GetNumber("Количество стопок: ");
-                            if (parts is null)
-                                break;
-                            var overflowResult = stack.Split(parts.Value);
-
-                            stacks.Remove(stack);
-                            Console.WriteLine($"Получилось {parts} стопок:");
-                            foreach (var s in overflowResult)
-                            {
-                                stacks.Add(s);
-                                Console.WriteLine(s);
-                            }
-                            break;
-                        }
-
+                        HandleSplit(stacks);
+                        break;
                     case 5:
-                        {
-                            ItemStack a = SelectStack(stacks);
-                            ItemStack b = SelectStack(stacks);
-                            Console.WriteLine(a.IsEqual(b) ? "Стопки равны!" : "Стопки разные!");
-                            break;
-                        }
-
+                        HandleCompare(stacks);
+                        break;
                     case 6:
-                        {
-                            Console.WriteLine("Текущие стопки:");
-                            for (int i = 0; i < stacks.Count; i++)
-                                Console.WriteLine($"{i + 1}. {stacks[i]}");
-                            break;
-                        }
-
+                        HandleShowAll(stacks);
+                        break;
                     case 0:
-                        Console.WriteLine("Пока!");
                         working = false;
                         break;
-
                     default:
-                        OutputTools.PrintError("Такой операции нет! Попробуйте ещё раз");
+                        OutputTools.PrintError("Такой операции нет!");
                         break;
                 }
             }
-            catch (Exception e) when (e is ArgumentException or InvalidOperationException or FormatException)
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException)
             {
                 OutputTools.PrintError($"Ошибка: {e.Message}");
             }
-
-            catch (EmptyUserInput)
-            {
-            }
         }
+    }
+
+    private static void HandleCreate(List<ItemStack> stacks)
+    {
+        string name = InputTools.GetString("Название предмета: ").Trim();
+        int? count = InputTools.GetNumber("Количество: ");
+        int? maxSize = InputTools.GetNumber("Макс. размер: ");
+
+        if (count is null || maxSize is null)
+            return;
+        if (count > maxSize)
+            throw new InvalidOperationException("Количество предметов в стопке не может быть больше максимального размера стопки");
+
+        stacks.Add(new ItemStack(name, count.Value, maxSize.Value));
+        OutputTools.PrintSuccess("Стопка создана.");
+    }
+
+    private static void HandleMerge(List<ItemStack> stacks)
+    {
+        ItemStack? a = SelectStack(stacks);
+        if (a == null)
+            return;
+        ItemStack? b = SelectStack(stacks);
+        if (b == null)
+            return;
+
+        if (a == b)
+            throw new InvalidOperationException("Нельзя объединить стопку саму с собой. Выберите две разные.");
+
+        var result = a.SplitWithOverflow(b);
+        UpdateInventory(stacks, [a, b], result);
+    }
+
+    private static void HandleSplit(List<ItemStack> stacks)
+    {
+        ItemStack? target = SelectStack(stacks);
+        if (target == null)
+            return;
+
+        int? parts = InputTools.GetNumber("На сколько частей разделить? ");
+        if (parts is null)
+            return;
+
+        var result = target.Split(parts.Value);
+        UpdateInventory(stacks, [target], result);
+    }
+
+    private static void HandleSubtract(List<ItemStack> stacks)
+    {
+        ItemStack? a = SelectStack(stacks);
+        if (a == null)
+            return;
+        ItemStack? b = SelectStack(stacks);
+        if (b == null)
+            return;
+
+        if (a == b)
+            throw new InvalidOperationException("Нельзя вычесть стопку саму из себя.");
+
+        ItemStack result = a - b;
+        UpdateInventory(stacks, [a, b], [result]);
+    }
+
+    private static void HandleCompare(List<ItemStack> stacks)
+    {
+        ItemStack? a = SelectStack(stacks);
+        if (a == null)
+            return;
+        ItemStack? b = SelectStack(stacks);
+        if (b == null)
+            return;
+
+        Console.WriteLine(a == b ? "Стопки полностью идентичны!" : "Стопки разные.");
+    }
+
+    private static void HandleShowAll(List<ItemStack> stacks)
+    {
+        if (stacks.Count == 0)
+        {
+            Console.WriteLine("Инвентарь пуст.");
+            return;
+        }
+        for (int i = 0; i < stacks.Count; i++)
+            Console.WriteLine($"{i + 1}. {stacks[i]}");
+    }
+
+    private static void UpdateInventory(List<ItemStack> stacks, IEnumerable<ItemStack> toRemove, IEnumerable<ItemStack> toAdd)
+    {
+        foreach (var item in toRemove)
+            stacks.Remove(item);
+
+        Console.WriteLine("Результат операции:");
+        foreach (var item in toAdd)
+        {
+            stacks.Add(item);
+            Console.WriteLine($"  + {item}");
+        }
+    }
+
+    private static ItemStack? SelectStack(List<ItemStack> stacks)
+    {
+        if (stacks.Count == 0)
+            throw new InvalidOperationException("Список стопок пуст.");
+
+        Console.WriteLine("Выберите стопку (Enter - отмена):");
+        for (int i = 0; i < stacks.Count; i++)
+            Console.WriteLine($"{i + 1}. {stacks[i]}");
+
+        int? choice = InputTools.GetNumber("Номер: ");
+        if (choice is null)
+            return null;
+
+        int index = choice.Value - 1;
+        if (index < 0 || index >= stacks.Count)
+            throw new ArgumentOutOfRangeException(nameof(index), "Неверный номер стопки");
+
+        return stacks[index];
     }
 
     private static List<ItemStack> LoadStacks(string path)
     {
         if (!File.Exists(path))
             return [];
-
         List<ItemStack> result = [];
         foreach (string line in File.ReadAllLines(path))
         {
@@ -244,26 +287,5 @@ class Program
                 result.Add(new ItemStack(parts[0], count, 999));
         }
         return result;
-    }
-
-    private static ItemStack SelectStack(List<ItemStack> stacks)
-    {
-        if (stacks.Count == 0)
-            throw new InvalidOperationException("Список стопок пуст");
-
-        Console.WriteLine("Выберите стопку:");
-        for (int i = 0; i < stacks.Count; i++)
-            Console.WriteLine($"{i + 1}. {stacks[i]}");
-
-        int? choice = InputTools.GetNumber("Номер: ");
-        if (choice is null)
-            throw new EmptyUserInput();
-
-        int index = choice.Value - 1;
-
-        if (index < 0 || index >= stacks.Count)
-            throw new ArgumentOutOfRangeException(nameof(index), "Неверный номер стопки");
-
-        return stacks[index];
     }
 }
