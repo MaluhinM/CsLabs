@@ -23,11 +23,17 @@ public class GameSession(World world, IEnumerable<(int X, int Y)> scenario) : IR
             for (int x = 0; x < _world.Width; x++)
             {
                 GameObject? obj = _world.FindAt(x, y);
-                if (obj != null)
+                if (x == _world.PlayerX && y == _world.PlayerY)
+                {
+                    row[x] = 'P';
+                }
+                else if (obj != null)
+                {
                     row[x] = obj.MapSymbol;
+                }
                 else
                 {
-                    row[x] = '.';
+                    row[x] = _world.GetTerrainAt(x, y);
                 }
             }
             mapRows[y] = new string(row);
